@@ -1,0 +1,82 @@
+# YAML Anchor để khai báo cấu hình xoay vòng log một lần và dùng chung cho các service
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    # Nguyên tắc 1: Ghim phiên bản image (ít nhất tới bản major, tránh dùng :latest)
+    image: postgres:17-alpine
+    container_name: app_postgres_db
+    # Nguyên tắc 2: Tự khởi động lại khi lỗi/reboot, nhưng tôn trọng lúc tắt chủ động
+    restart: unless-stopped
+    # Nguyên tắc 7: Nạp biến môi trường/mật khẩu từ file .env bên cạnh compose.yaml
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    # Nguyên tắc 8: KHÔNG mở ports ra ngoài Internet; các service gọi nhau qua tên service "db" trên mạng nội bộ
+    volumes:
+      # Nguyên tắc 9: Lưu dữ liệu bền vững trong named volume
+      - postgres_data:/var/lib/postgresql/data
+    # Nguyên tắc 3: Healthcheck cho PostgreSQL bằng lệnh có sẵn trong image
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    # Nguyên tắc 5: Giới hạn tài nguyên RAM/CPU (điều chỉnh theo thực tế đo từ docker stats / Grafana)
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    # Nguyên tắc 6: Xoay vòng log tránh đầy ổ đĩa
+    logging: *default-logging
+
+  app:
+    # Nguyên tắc 1: Ghim phiên bản image cố định (tag theo commit Git hoặc digest sha256)
+    image: ghcr.io/your-org/your-app:a1b2c3d
+    container_name: app_web_service
+    # Nguyên tắc 2: Tự khởi động lại khi sự cố hoặc reboot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+    # Nguyên tắc 4: Chỉ khởi động app sau khi db đạt trạng thái healthy
+    depends_on:
+      db:
+        condition: service_healthy
+    # Nguyên tắc 8: Nếu cần publish port, chỉ bind vào 127.0.0.1 (localhost) cho reverse proxy nội bộ
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      # Volume lưu file upload nếu có (cần backup kèm theo ở nguyên tắc 9)
+      - app_uploads:/app/uploads
+    # Nguyên tắc 3: Healthcheck kiểm tra ứng dụng thực sự phản hồi tốt
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Nguyên tắc 5: Giới hạn RAM/CPU tránh một container làm sập cả VPS
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    # Nguyên tắc 6: Xoay vòng log
+    logging: *default-logging
+
+volumes:
+  postgres_data:
+  app_uploads:
